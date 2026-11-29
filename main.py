@@ -1,4 +1,4 @@
-from fastapi import FastAPI, HTTPException, UploadFile, File, Form
+from fastapi import FastAPI, HTTPException, UploadFile, File, Form, Depends
 from pydantic import BaseModel
 import pyodbc
 from passlib.context import CryptContext
@@ -7,6 +7,11 @@ import pandas as pd
 import io
 import json
 from modelo.predictor import procesar_dataframe
+import os
+import jwt
+from datetime import datetime, timedelta, timezone
+from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
+from jwt.exceptions import InvalidTokenError
 
 app = FastAPI()
 
@@ -20,13 +25,71 @@ app.add_middleware(
 )
 
 pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
+# --- CONFIGURACIÓN JWT ---
+JWT_SECRET_KEY = os.getenv("JWT_SECRET_KEY")
+JWT_ALGORITHM = "HS256"
+JWT_EXPIRATION_MINUTES = 60
+
+if not JWT_SECRET_KEY:
+    raise RuntimeError("La variable JWT_SECRET_KEY no está configurada.")
+
+security = HTTPBearer(auto_error=False)
+
+# --- GENERACIÓN DE TOKEN JWT ---
+def crear_token(email: str):
+    ahora = datetime.now(timezone.utc)
+
+    payload = {
+        "sub": email,
+        "iat": ahora,
+        "exp": ahora + timedelta(minutes=JWT_EXPIRATION_MINUTES)
+    }
+
+    return jwt.encode(
+        payload,
+        JWT_SECRET_KEY,
+        algorithm=JWT_ALGORITHM
+    )
+
+# --- VERIFICACIÓN DE TOKEN JWT ---
+def obtener_usuario_autenticado(
+    credentials: HTTPAuthorizationCredentials = Depends(security)
+):
+    if credentials is None:
+        raise HTTPException(
+            status_code=401,
+            detail="Autenticación requerida.",
+            headers={"WWW-Authenticate": "Bearer"}
+        )
+
+    try:
+        payload = jwt.decode(
+            credentials.credentials,
+            JWT_SECRET_KEY,
+            algorithms=[JWT_ALGORITHM],
+            options={"require": ["sub", "iat", "exp"]}
+        )
+
+        email = payload.get("sub")
+
+        if not isinstance(email, str) or not email.strip():
+            raise InvalidTokenError("Usuario no válido")
+
+        return email
+
+    except InvalidTokenError:
+        raise HTTPException(
+            status_code=401,
+            detail="Token inválido o expirado.",
+            headers={"WWW-Authenticate": "Bearer"}
+        )
 
 # --- CONEXIÓN A SQL SERVER ---
 def get_db_connection():
     try:
         conn = pyodbc.connect(
             "DRIVER={ODBC Driver 17 for SQL Server};"
-            "SERVER=localhost\\SQLEXPRESS01;"
+            "SERVER=localhost\\SQLEXPRESS;"
             "DATABASE=TrayectoriaDB;"
             "Trusted_connection=yes;"
         )
@@ -125,15 +188,22 @@ def login(user: UserLogin):
     email_limpio = user.email.strip().lower()
     conn = get_db_connection()
     cursor = conn.cursor()
-    
+
     cursor.execute("SELECT password FROM users WHERE email = ?", (email_limpio,))
     row = cursor.fetchone()
     conn.close()
-    
+
     if not row or not pwd_context.verify(user.password, row[0]):
         raise HTTPException(status_code=401, detail="Correo o contraseña incorrectos")
-        
-    return {"message": "Inicio de sesión exitoso", "email": email_limpio}
+
+    token = crear_token(email_limpio)
+
+    return {
+        "message": "Inicio de sesión exitoso",
+        "email": email_limpio,
+        "access_token": token,
+        "token_type": "bearer"
+    }
 
 # --- ENDPOINTS DE ANÁLISIS E HISTORIAL ---
 @app.post("/validar-archivo")
@@ -297,8 +367,17 @@ async def analizar_archivo(
     return payload_respuesta
 
 @app.get("/historial/{usuario_email}")
-def obtener_historial(usuario_email: str):
+def obtener_historial(
+    usuario_email: str,
+    usuario_autenticado: str = Depends(obtener_usuario_autenticado)
+):
     email_limpio = usuario_email.strip().lower()
+
+    if email_limpio != usuario_autenticado:
+        raise HTTPException(
+            status_code=403,
+            detail="No tienes autorización para acceder a este historial."
+        )
     try:
         conn = get_db_connection()
         cursor = conn.cursor()

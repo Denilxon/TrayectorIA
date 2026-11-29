@@ -234,6 +234,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 localStorage.setItem('trayectoria_user', email);
                 localStorage.setItem('user_email', email);
 
+                sessionStorage.setItem('access_token', data.access_token);
                 showPrivateUI(email);
                 authModal.classList.remove('active');
                 loginForm.reset();

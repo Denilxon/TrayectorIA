@@ -763,7 +763,14 @@ document.addEventListener('DOMContentLoaded', () => {
         if (!historialTableBody) return;
 
         try {
-            const response = await fetch(`http://127.0.0.1:8000/historial/${encodeURIComponent(usuarioEmail)}`);
+            const response = await fetch(
+                `http://127.0.0.1:8000/historial/${encodeURIComponent(usuarioEmail)}`,
+                {
+                    headers: {
+                        'Authorization': `Bearer ${sessionStorage.getItem('access_token')}`
+                    }
+                }
+            );
             if (!response.ok) return;
 
             const listaHistorial = await response.json();
