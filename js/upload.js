@@ -839,7 +839,6 @@ document.addEventListener('DOMContentLoaded', () => {
 
             const formData = new FormData();
             formData.append('file', archivoSeleccionado);
-            formData.append('usuario_email', usuarioEmail);
 
             analyzeBtn.disabled = true;
             const originalHTML = analyzeBtn.innerHTML;
@@ -849,6 +848,9 @@ document.addEventListener('DOMContentLoaded', () => {
             try {
                 const response = await fetch('http://127.0.0.1:8000/analizar', {
                     method: 'POST',
+                    headers: {
+                        'Authorization': `Bearer ${sessionStorage.getItem('access_token')}`
+                    },
                     body: formData
                 });
 

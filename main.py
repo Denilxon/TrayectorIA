@@ -12,6 +12,8 @@ import jwt
 from datetime import datetime, timedelta, timezone
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from jwt.exceptions import InvalidTokenError
+from time import monotonic
+from threading import Lock
 
 app = FastAPI()
 
@@ -25,6 +27,12 @@ app.add_middleware(
 )
 
 pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
+# --- CONTROL DE INTENTOS DE INICIO DE SESIÓN ---
+MAX_INTENTOS = 5
+TIEMPO_BLOQUEO = 300
+
+intentos_login = {}
+intentos_lock = Lock()
 # --- CONFIGURACIÓN JWT ---
 JWT_SECRET_KEY = os.getenv("JWT_SECRET_KEY")
 JWT_ALGORITHM = "HS256"
@@ -186,15 +194,54 @@ COLUMNAS_REQUERIDAS = [
 @app.post("/login")
 def login(user: UserLogin):
     email_limpio = user.email.strip().lower()
-    conn = get_db_connection()
-    cursor = conn.cursor()
 
-    cursor.execute("SELECT password FROM users WHERE email = ?", (email_limpio,))
-    row = cursor.fetchone()
-    conn.close()
+    with intentos_lock:
+        ahora = monotonic()
 
-    if not row or not pwd_context.verify(user.password, row[0]):
-        raise HTTPException(status_code=401, detail="Correo o contraseña incorrectos")
+        registro = intentos_login.get(email_limpio, {
+            "fallos": 0,
+            "bloqueado_hasta": 0
+        })
+
+        if registro["bloqueado_hasta"] > ahora:
+            raise HTTPException(
+                status_code=429,
+                detail="Demasiados intentos. Inténtalo en unos minutos."
+            )
+
+        if registro["bloqueado_hasta"] != 0:
+            registro = {"fallos": 0, "bloqueado_hasta": 0}
+
+        conn = get_db_connection()
+        cursor = conn.cursor()
+
+        cursor.execute(
+            "SELECT password FROM users WHERE email = ?",
+            (email_limpio,)
+        )
+        row = cursor.fetchone()
+        conn.close()
+
+        if not row or not pwd_context.verify(user.password, row[0]):
+            registro["fallos"] += 1
+
+            if registro["fallos"] >= MAX_INTENTOS:
+                registro["bloqueado_hasta"] = monotonic() + TIEMPO_BLOQUEO
+                intentos_login[email_limpio] = registro
+
+                raise HTTPException(
+                    status_code=429,
+                    detail="Demasiados intentos. Espera 5 minutos."
+                )
+
+            intentos_login[email_limpio] = registro
+
+            raise HTTPException(
+                status_code=401,
+                detail="Correo o contraseña incorrectos"
+            )
+
+        intentos_login.pop(email_limpio, None)
 
     token = crear_token(email_limpio)
 
@@ -205,9 +252,22 @@ def login(user: UserLogin):
         "token_type": "bearer"
     }
 
+# --- VALIDACIÓN DE SESIÓN ---
+@app.get("/sesion")
+def validar_sesion(
+    usuario_autenticado: str = Depends(obtener_usuario_autenticado)
+):
+    return {
+        "autenticado": True,
+        "email": usuario_autenticado
+    }
+
 # --- ENDPOINTS DE ANÁLISIS E HISTORIAL ---
 @app.post("/validar-archivo")
-async def validar_archivo(file: UploadFile = File(...)):
+async def validar_archivo(
+    file: UploadFile = File(...),
+    usuario_autenticado: str = Depends(obtener_usuario_autenticado)
+):
     nombre_archivo = file.filename.lower()
 
     if not nombre_archivo.endswith((".csv", ".xlsx")):
@@ -245,7 +305,7 @@ async def validar_archivo(file: UploadFile = File(...)):
 @app.post("/analizar")
 async def analizar_archivo(
     file: UploadFile = File(...),
-    usuario_email: str = Form("usuario@trayectoria.com")
+    usuario_email: str = Depends(obtener_usuario_autenticado)
 ):
     nombre_archivo = file.filename
 

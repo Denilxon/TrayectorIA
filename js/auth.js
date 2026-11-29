@@ -79,15 +79,43 @@ document.addEventListener('DOMContentLoaded', () => {
     // =========================================================
     // PERSISTENCIA: COMPROBAR SESIÓN GUARDADA AL CARGAR
     // =========================================================
-    const usuarioGuardado = localStorage.getItem('trayectoria_user') || localStorage.getItem('user_email');
-    if (usuarioGuardado) {
-        // Sincronizar ambas claves de persistencia
-        localStorage.setItem('trayectoria_user', usuarioGuardado);
-        localStorage.setItem('user_email', usuarioGuardado);
-        showPrivateUI(usuarioGuardado);
-    } else {
+async function comprobarSesion() {
+    hidePrivateUI();
+
+    const token = sessionStorage.getItem('access_token');
+
+    try {
+        if (!token) {
+            throw new Error('No existe una sesión activa');
+        }
+
+        const response = await fetch('http://127.0.0.1:8000/sesion', {
+            headers: {
+                'Authorization': `Bearer ${token}`
+            }
+        });
+
+        if (!response.ok) {
+            throw new Error('Sesión no válida');
+        }
+
+        const data = await response.json();
+
+        localStorage.setItem('trayectoria_user', data.email);
+        localStorage.setItem('user_email', data.email);
+
+        showPrivateUI(data.email);
+
+    } catch (error) {
+        localStorage.removeItem('trayectoria_user');
+        localStorage.removeItem('user_email');
+        sessionStorage.removeItem('access_token');
+
         hidePrivateUI();
     }
+}
+
+comprobarSesion();
 
     // =========================================================
     // 1. ABRIR Y CERRAR MODAL
